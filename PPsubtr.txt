@@ -1,0 +1,357 @@
+' "PPsubtract" - script for paired pulse data to subtract the waveform of the response to a conditioning pulse from a waveform channels to accurately measure the waveform of the 
+' response to a test pulse.
+'Dirk Bucher, NJIT
+'Synaptic responses to paired pulse stimuli are sometimes hard to analyze at higher stimulation frequencies because the synaptic potentials summate. This script obtains a
+'standardized waveform of the potential in response to the conditioning (first) stimulus, scales it to the amplitude of each first response in the file and subtracts it.
+'Two additional waveform channels are created and superimposed that hold the separated potentials elicited by conditioning (in red) and test (in blue) stimuli. These waveforms
+'are then used to measure paired pulse ratios, thereby excluding amplitude changes due to summation.
+
+'You minimally need a waveform channel with your responses and an event channel that holds the stimulus times.
+
+'All analysis is done between cursor 1 and cursor 2. If you don’t have these or they are in the wrong order, you will be queried if you want analyze the entire time range.
+
+'You will then be queried if you still need to separate the stimulus events of the conditioning and test pulses into different event channels. If you click yes, the script
+'will automatically do this on the assumption that there is an even total number of stimuli in your original stimulus trace and that conditioning and test stimuli are alternating.  
+
+'The script will then ask you if you still need an event channel that holds the peak times for all responses. If you do, you will have to supply a time range (with respect to the
+'stimulus events) to look for the peaks in the waveform channels. If you have substantial stimulus artifacts in your traces, this could be tricky. I recommend creating an event
+'channel with peak times before you run this script (e.g., with the WaveToEvent script).
+
+'You will be asked to place cursors around a time stretch of the file in which the conditioning and test pulses are sufficiently separated to allow averaging the responses to the
+'conditioning stimulus. The time view will then zoom onto the first conditioning pulse and ask you to place cursors around the response to mark the region to measure the baseline
+'voltage and the response trajectory.
+
+'The following parameters are returned to the log window:
+
+'pair#			    running number of the stimulus pairs
+'condT[s]		    file time of the conditioning stimulus
+'testT[s]			file time of the test stimulus
+'interval[ms]		the stimulus interval
+'stimfrq[Hz]		the instantaneous stimulus frequency (1/interval)
+'baselineVm[mV] 	the baseline membrane potential before the stimuli
+'condVm[mV]		    the peak voltage of the response to the conditioning stimulus
+'testVm[mV]		    the peak voltage of the response to the test stimulus, not corrected for summation
+'testVmCorr[mv]	    the peak voltage of the response to the test stimulus, corrected for summation
+'condAmp[mV]		the amplitude of the response to the conditioning stimulus
+'testAmp[mV]		the amplitude of the response to the test stimulus, not corrected for summation
+'testAmpCorr[mV]	the amplitude of the response to the test stimulus, corrected for summation
+'PPR			    the paired pulse ratio, not corrected for summation
+'PPRcorr 		    the paired pulse ratio, corrected for summation
+
+
+' Dirk Bucher, July 2014. Written for the Blitz Lab.
+
+'--------------------------------------------------------------------------------------------
+
+'setting the file to process
+
+if ViewKind() <> 0 then		'checks if the associated window is a time view
+   Message("This isn't a time view!");
+   FrontView (App (3));		'brings script to front...
+	FileClose (0);				'...and closes it
+endif
+
+WindowVisible (3);		'sets the time view to the front
+
+'--------------------------------------------------------------------------------------------
+
+'setting the analysis time:
+
+var ok%, cur1, cur2, wholefile%;	'sets variable expressions	
+
+if Cursor (2)<Cursor (1) or Cursor (1)=-1 or Cursor (2)=-1 then ' if Cursor (1) and Cursor (2) are  not present or not in the right order...
+																					 '	...a dialog is created to ask if you want to analyse the whole file.	
+	DlgCreate ("ATTENTION!");
+	DlgText ("Cursor (1) and (2) not set correctly.",2,1);
+	DlgLabel	(1, "Analyse whole file?",2,2);
+	ok%:=DlgShow (wholefile%);
+
+	if ok%=1 then					'if you answer "ok",...
+		cur1:= 0;					'...start and end are set to whole file									
+		cur2:= MaxTime ();
+	else								'if you answer "cancel",...
+	FrontView (App (3));		'brings script to front...
+	FileClose (0);				'...and closes it
+	endif
+
+else									' if Cursor (1) and Cursor (2) are present and in the right order...
+	cur1 := Cursor(1);			'...their values are returned as start and end time.
+	cur2 := Cursor(2);
+endif
+
+
+'-------------------------------------------------------------------------------------------------
+var vh%, items%;
+vh%:=View(); 'gets the view handle of the time view
+Frontview (LogHandle ()); 'bring log window to the front
+items%:=EditSelectAll(); 'checks if there is anything in the log window
+Frontview(vh%); 'sets view back to time view
+'-------------------------------------------------------------------------------------------------
+'-------------------------------------------------------------------------------------------------
+
+'-------------------------------------------------------------------------------------------------
+var evtchck%, stimCh%, ok2%, firstmem%, secondmem%, firstch%, secondch%;
+var npts%, pts[1000], j%, count%, ok3%;
+
+repeat 
+    evtchck%:=Interact("Do you still need to separate first and second stim events?",511,0,"YES","NO");
+    if evtchck%=1 then
+    DlgCreate("Select");
+    DlgChan(1,"stim event channel: ",6);
+    ok2%:=DlgShow(stimCh%);
+    if ok2%=0 then halt endif
+    npts%:=ChanData(stimCh%,pts[],cur1,cur2);
+    firstmem%:=MemChan(2);
+    secondmem%:=MemChan(2);
+    MemImport(firstmem%, stimCh%, cur1, cur2);
+    MemImport(secondmem%, stimCh%, cur1, cur2);
+    for j% := 0 to npts%-1 step 2 do
+        MemDeleteTime(firstmem%,0,pts[j%+1]);        
+        MemDeleteTime(secondmem%,0,pts[j%]);
+    next
+    
+    if firstch%>0 then
+        ChanDelete(firstch%);
+    endif
+    if secondch%>0 then
+        ChanDelete(secondch%);
+        endif
+        firstch%:=ChanNew(0,2);
+    secondch%:=ChanNew(0,2);
+    MemSave(firstmem%,firstch%,0,1);
+    MemSave(secondmem%, secondch%,0,1);
+    ChanDelete(firstmem%,0);
+    ChanDelete(secondmem%,0);
+    ChanShow(firstch%);
+    ChanShow(secondch%);
+    ChanTitle$(firstch%,"first");
+    ChanTitle$(secondch%,"second");
+        DrawMode(firstch%,2);
+        DrawMode(secondch%,2);
+    endif
+    count%:=count%+1;
+until evtchck%=2;
+if count%=1 then
+    DlgCreate("Select");
+    DlgChan(1,"first stims channel: ",6);
+    DlgChan(2,"second stims channel: ",6);
+    DlgChan(3, "original stim channnel: ", 6);
+    ok3%:=DlgShow(firstch%,secondch%, stimCh%);
+    if ok3%=0 then halt endif
+    npts%:=ChanData(stimCh%,pts[],cur1,cur2);
+    
+endif
+
+var peakchk%, ok4%, wavech%,peakchan%, peakchname$,startT, endT, peakmem%, peakT[1000], pCounter%;
+
+repeat
+    pCounter%:=pCounter%+1;
+    peakchk%:=Interact("Do you still need a channel to mark peak times?",511,0,"YES/REDO","NO");
+    if peakchk%=1 then
+        if pCounter%>1 then
+            ChanDelete(peakchan%,0);
+        endif        
+        DlgCreate("Select");
+        DlgChan(1,"import waveform channel: ",529);
+        DlgChan(2, "new event channel: ", 128);
+        DlgString(3,"new channel name: ", 15);
+        Dlgreal(4, "peak search start from stim [ms]; ",-2000,2000);
+        DlgReal(5, "peak search end from stim [ms]: ",-2000, 2000);
+        peakchname$:="peaks";
+        startT:=0;
+        endT:=40;
+        ok4%:=DlgShow(wavech%, peakchan%, peakchname$,startT, endT);
+        if ok4%=0 then halt
+        endif
+        startT:=startT/1000;
+        endT:=endT/1000;
+        peakmem%:=MemChan(2);
+        for j% := 0 to npts%-1 step 1 do
+            peakT[j%]:=ChanSearch(wavech%,1,pts[j%]+startT, pts[j%]+endT);
+            MemSetItem(peakmem%,0,peakT[j%]);    
+        next
+        MemSave(peakmem%,peakchan%,0,0);
+        ChanDelete(peakmem%,0);
+        ChanShow(peakchan%);
+        ChanTitle$(peakchan%,peakchname$);
+        DrawMode(peakchan%,2);
+    endif
+           
+until peakchk%=2;
+
+
+
+var Curwincheck%, curStart%, CurEnd%,nFirstEvts%,firstEvts[1000], curBaseSt%, curBaseEnd%, winstart, winend;
+curStart%:=CursorNew();
+CurEnd%:=CursorNew();
+CursorLabel(4,curStart%,"Start");
+CursorLabel(4,CurEnd%,"End");
+repeat
+Curwincheck%:=Interact("Place cursors around region to average first responses",511,0,"OK", "CANCEL");
+if Curwincheck%=2 then
+    CursorDelete(curStart%);
+    CursorDelete(CurEnd%);    
+    halt endif
+    nFirstEvts%:=ChanData(firstch%,firstEvts[],Cursor(curStart%),Cursor(CurEnd%));
+    if nFirstEvts%=0 then
+        Message("No first events detected in this window. Try again or Cancel");
+        endif
+until nFirstEvts%>0;
+var SepRegionSt, SepRegionEnd;
+SepRegionSt:=Cursor(curStart%);
+SepRegionEnd:=Cursor(CurEnd%);
+    CursorDelete(curStart%);
+CursorDelete(CurEnd%);
+winstart:=XLow();
+winend:=Xhigh();
+XRange(firstEvts[0]-.2, firstEvts[0]+.8);
+curBaseSt%:=CursorNew();
+curBaseEnd%:=CursorNew();
+curStart%:=CursorNew();
+CurEnd%:=CursorNew();
+CursorLabel(4,curBaseSt%,"base start");
+CursorLabel(4,curBaseEnd%,"base end");
+CursorLabelPos(curBaseSt%,75);
+CursorLabelPos(curBaseEnd%,75);
+CursorLabel(4,curStart%,"resp start");
+CursorLabel(4,CurEnd%,"resp end");
+
+
+repeat
+Curwincheck%:=Interact("Place cursors to mark baseline and response range",511,0,"OK","CANCEL");
+if Curwincheck%=2 then
+    CursorDelete(curStart%);
+    CursorDelete(CurEnd%);    
+        halt endif
+    if  Cursor(curBaseEnd%)<Cursor(curBaseSt%) or Cursor(CurEnd%)<Cursor(curStart%) then
+        Message("Cursors are in the wrong order. Try again or cancel.");
+    endif
+until  Cursor(curBaseEnd%)>Cursor(curBaseSt%) and Cursor(CurEnd%)>Cursor(curStart%);
+
+var baseStInt,baseEndInt,startInt, EndInt;
+baseStInt:=Cursor(curBaseSt%)-firstEvts[0];
+baseEndInt:=Cursor(curBaseEnd%)-firstEvts[0];
+startInt:=Cursor(curStart%)-firstEvts[0];
+EndInt:=Cursor(CurEnd%)-firstEvts[0];
+CursorDelete(curBaseSt%);
+CursorDelete(curBaseEnd%);
+CursorDelete(curStart%);
+CursorDelete(CurEnd%);
+
+var nSeparFirsts%, separFirsts[1000], separWave[100000], dummy[100000],m%, SepBaseline, ok6%, nChunk%;
+
+nSeparFirsts%:=ChanData(firstch%,separFirsts[],SepRegionSt, SepRegionEnd);
+if pCounter%=1 then
+    DlgCreate("Select");
+    DlgChan(1,"response waveform channel: ",529);
+    DlgChan(2,"peak channel: ",6);
+    ok6%:=DlgShow(wavech%, peakchan%);
+    if ok6%=0 then halt
+    endif
+endif
+
+
+for m%:=0 to nSeparFirsts%-1 step 1 do
+        SepBaseline:=Sepbaseline + ChanMeasure(wavech%,2,separFirsts[m%]+baseStInt, separFirsts[m%]+baseEndInt);
+        nChunk%:=ChanData(wavech%,dummy[],separFirsts[m%]+startInt,separFirsts[m%]+EndInt);
+        ArrAdd(separWave[0:nChunk%],dummy[0:nChunk%]);
+        ArrMul(dummy[],0);
+        
+next
+
+var maxVfirst, amptemp;
+SepBaseline:=SepBaseline/nSeparFirsts%;
+ArrDiv(separWave[0:nChunk%],nSeparFirsts%);
+ArrAdd(dummy[0:nChunk%], separWave[0:nChunk%]);
+ArrSort(dummy[0:nChunk%],1);
+maxVfirst:=dummy[0];
+amptemp:=maxVfirst-SepBaseline;
+ArrSub(separWave[0:nChunk%],SepBaseline);
+ArrDiv(separWave[0:nChunk%],amptemp);
+
+var nFirsts%,allfirsts[1000], firstbaseV,firstpeakT,firstpeakV,firstamp, bins, dummywavemem%, dummy2[100000], secondwavemem%, firstwavemem%, secondT;
+var dummy3[100000], dummy4[100000];
+nFirsts%:=Chandata(firstch%, allfirsts[],cur1,cur2);
+bins:=BinSize(wavech%);
+'dummywavemem%:=MemChan(0,wavech%);
+secondwavemem%:=MemChan(0,wavech%);
+MemImport(secondwavemem%,wavech%,0,MaxTime());
+ChanShow(secondwavemem%);
+firstwavemem%:=MemChan(0,wavech%);
+MemImport(firstwavemem%,wavech%,0,MaxTime());
+ChanShow(firstwavemem%);
+Printlog ("pair#,condT[s],testT[s],interval[ms], stimfrq[Hz],baselineVm[mV],condVm[mV],testVm[mV],testVmCorr[mv],condAmp[mV],testAmp[mV],testAmpCorr[mV],PPR,PPRcorr\n");
+var secondpeakT, secondpeakV, secondpeakVraw, secondamp, secondampraw, npeaks%,peaks[1000];
+npeaks%:=Chandata(peakchan%,peaks[],cur1,cur2);
+for j%:=0 to nFirsts%-1 step 1 do
+    firstbaseV:=ChanMeasure(wavech%,2,allfirsts[j%]+baseStInt, allfirsts[j%]+baseEndInt);
+    firstpeakT:=NextTime(peakchan%,allfirsts[j%]);
+    firstpeakV:=ChanValue(wavech%,firstpeakT);
+    firstamp:=firstpeakV-firstbaseV;
+    ArrMul(dummy[0:nChunk%-1],0);
+    ArrAdd(dummy[0:nChunk%-1],separWave[0:nChunk%-1]);
+    ArrMul(dummy[0:nChunk%-1],firstamp);
+    'ArrAdd(dummy[0:nChunk%-1],firstbaseV);
+    'MemSetItem(dummywavemem%,0,allfirsts[j%]+startInt,dummy[0:nChunk%-1]);
+    ChanData(wavech%,dummy2[],allfirsts[j%]+startInt, allfirsts[j%]+endInt);
+    ArrSub(dummy2[0:nChunk%-1],dummy[0:nChunk%-1]);
+    MemSetItem(secondwavemem%,0,allfirsts[j%]+startInt,dummy2[0:nChunk%-1]);   
+    secondT:=NextTime(secondch%,allfirsts[j%]);
+    ChanData(secondwavemem%,dummy3[],secondT+startInt,secondT+EndInt);
+    ArrSub(dummy3[0:nChunk%-1],firstbaseV);
+    ChanData(wavech%,dummy4[],secondT+startInt,secondT+EndInt);
+    ArrSub(dummy4[0:nChunk%-1], dummy3[0:nChunk%-1]);
+    MemSetItem(firstwavemem%,0,secondT+startInt,dummy4[0:nChunk%-1]);
+    secondpeakT:=peaks[j%*2+1];
+    secondpeakV:=ChanValue(secondwavemem%,secondpeakT);
+    secondpeakVraw:=ChanValue(wavech%,secondpeakT);
+    secondamp:=secondpeakV-firstbaseV;
+    secondampraw:=secondpeakVraw-firstbaseV;
+    PrintLog("%d,%f,%f,%f,%f,%f,%f,%f,",j%+1,allfirsts[j%],secondT,(secondT-allfirsts[j%])*1000,1/(secondT-allfirsts[j%]),firstbaseV,firstpeakV,secondpeakVraw);
+    Printlog("%f,%f,%f,%f,%f,%f\n",secondpeakV,firstamp, secondampraw, secondamp,secondampraw/firstamp,secondamp/firstamp);
+
+next
+
+var ytop,ybott, firstwavech%, secondwavech%;
+XRange(winstart,winend);
+Optimise(wavech%);
+ytop:=YHigh(wavech%);
+ybott:=YLow(wavech%);
+
+firstwavech%:=ChanNew(0,1,0,bins);
+MemSave(firstwavemem%,firstwavech%,0,1);
+ChanDelete(firstwavemem%,0);
+ChanShow(firstwavech%);
+ChanTitle$(firstwavech%,"firstV");
+DrawMode(firstwavech%,3);
+YRange(firstwavech%,ybott,ytop);
+
+secondwavech%:=ChanNew(0,1,0,bins);
+MemSave(secondwavemem%,secondwavech%,0,1);
+ChanDelete(secondwavemem%,0);
+ChanShow(secondwavech%);
+ChanTitle$(secondwavech%,"secondV");
+DrawMode(secondwavech%,3);
+YRange(secondwavech%,ybott,ytop);
+ChanOrder(firstwavech%,0,secondwavech%);
+ChanColourSet(firstwavech%,1,1,0,0);
+ChanColourSet(secondwavech%,1,0,0,1);
+WindowSize(50,100);
+Window(0,0);
+
+
+
+'-------------------------------------------------------------------------------------------------
+
+Frontview (LogHandle ()); 'bring log window to the front
+WindowSize(50,100);
+Window(50,0);
+if items%>2 then
+Message("Warning! Log window was not empty before starting the script!");
+endif
+
+
+
+FrontView (App (3));		'brings script to front...
+FileClose (0);				'...and closes it
+
